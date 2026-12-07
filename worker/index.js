@@ -162,7 +162,7 @@ const isEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) || /^[a-z0-9._-]{3,}
 /* ---------------------------- Cơ sở dữ liệu ---------------------------- */
 // Phiên bản cấu trúc dữ liệu: đổi chuỗi này mỗi khi thêm bảng / cột / dữ liệu gốc.
 // Máy chủ mới khởi động chỉ cần 1 truy vấn kiểm tra phiên bản (trước đây ~20 truy vấn nối tiếp → chậm lần mở đầu).
-const SCHEMA_V = '2026-11-20b';
+const SCHEMA_V = '2026-12-07a';
 let schemaReady = false, schemaP = null;
 function ensureSchema(env) {
   if (schemaReady) return Promise.resolve();
@@ -370,7 +370,10 @@ async function migrateSchema(env) {
     'ALTER TABLE dept_titles ADD COLUMN params TEXT', 'ALTER TABLE title_names ADD COLUMN params TEXT',
     "ALTER TABLE proposal_shares ADD COLUMN customer_phone TEXT NOT NULL DEFAULT ''", "ALTER TABLE proposal_shares ADD COLUMN quote_no TEXT NOT NULL DEFAULT ''",
     'CREATE TABLE IF NOT EXISTS quote_seq (day TEXT PRIMARY KEY, n INTEGER NOT NULL)', 'ALTER TABLE ptpl ADD COLUMN r2_key TEXT',
-    'CREATE TABLE IF NOT EXISTS quote_log (no TEXT PRIMARY KEY, day TEXT NOT NULL, user_id INTEGER, kind TEXT NOT NULL, proposal_id TEXT, customer TEXT, created_at INTEGER NOT NULL)']) {
+    'CREATE TABLE IF NOT EXISTS quote_log (no TEXT PRIMARY KEY, day TEXT NOT NULL, user_id INTEGER, kind TEXT NOT NULL, proposal_id TEXT, customer TEXT, created_at INTEGER NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS pw_resets (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at INTEGER NOT NULL, used_at INTEGER, ip TEXT, created_at INTEGER NOT NULL)',
+    'CREATE INDEX IF NOT EXISTS idx_pw_resets_user ON pw_resets(user_id, created_at)',
+    'CREATE INDEX IF NOT EXISTS idx_pw_resets_ip ON pw_resets(ip, created_at)']) {
     try { await env.DB.prepare(sql).run(); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
   }
   // 3 nhóm quyền gốc (giữ đúng quyền admin / manager / staff trước đây)
@@ -969,6 +972,73 @@ async function api(req, env, url, me, ctx) {
     const tok = getCookie(req, 'rs_sid');
     if (tok) await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?1').bind(await sha256hex(tok)).run();
     return json({ ok: true }, 200, { 'set-cookie': cookie('', 0) });
+  }
+
+  /* ----- Quên mật khẩu: gửi đường dẫn đặt lại qua email (hiệu lực 30 phút, dùng 1 lần) ----- */
+  if (p === '/api/forgot' && method === 'POST') {
+    const login = normEmail(body.email);
+    const ip = req.headers.get('cf-connecting-ip') || '';
+    const generic = json({ ok: true, message: 'Nếu email này có tài khoản trong hệ thống, hướng dẫn đặt lại mật khẩu đã được gửi tới hộp thư. Vui lòng kiểm tra cả mục Spam.' });
+    if (!login || login.length > 200) return bad('Vui lòng nhập email đăng nhập.');
+    const t = now();
+    if (ip) {                                        // chống lạm dụng: tối đa 10 yêu cầu / giờ / địa chỉ IP
+      const c = await env.DB.prepare('SELECT COUNT(*) AS n FROM pw_resets WHERE ip=?1 AND created_at>?2').bind(ip, t - 3600).first();
+      if (c.n >= 10) return bad('Bạn đã yêu cầu quá nhiều lần. Vui lòng thử lại sau 1 giờ.', 429);
+    }
+    let u = await env.DB.prepare('SELECT * FROM users WHERE email=?1').bind(login).first();
+    if (!u) {                                        // cho phép nhập email liên hệ nếu chỉ khớp đúng 1 tài khoản
+      const r = await env.DB.prepare('SELECT * FROM users WHERE lower(contact_email)=?1 LIMIT 2').bind(login).all();
+      if (r.results.length === 1) u = r.results[0];
+    }
+    const cfg = await getSettings(env);
+    const ready = mailReady(env, cfg);
+    const to = u && u.active ? (parseEmails(u.email)[0] || parseEmails(u.contact_email)[0]) : null;
+    if (!u || !u.active || !to || !ready) {
+      if (!ready) console.error('forgot: chưa cấu hình SMTP');
+      await env.DB.prepare('INSERT INTO pw_resets (token_hash,user_id,expires_at,used_at,ip,created_at) VALUES (?1,0,0,?2,?3,?2)')
+        .bind('x' + b64(crypto.getRandomValues(new Uint8Array(18))), t, ip).run();   // vẫn tính vào giới hạn theo IP
+      return generic;
+    }
+    const recent = await env.DB.prepare('SELECT COUNT(*) AS n FROM pw_resets WHERE user_id=?1 AND created_at>?2').bind(u.id, t - 3600).first();
+    if (recent.n >= 3) return generic;               // tối đa 3 email / giờ / tài khoản (trả lời như nhau để không lộ tài khoản)
+    const tok = b64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, (c) => ({ '+': '-', '/': '_', '=': '' }[c]));
+    await env.DB.batch([
+      env.DB.prepare('UPDATE pw_resets SET used_at=?1 WHERE user_id=?2 AND used_at IS NULL').bind(t, u.id),   // link cũ hết hiệu lực
+      env.DB.prepare('INSERT INTO pw_resets (token_hash,user_id,expires_at,ip,created_at) VALUES (?1,?2,?3,?4,?5)').bind(await sha256hex(tok), u.id, t + 1800, ip, t),
+      env.DB.prepare('DELETE FROM pw_resets WHERE created_at<?1').bind(t - 30 * 86400)
+    ]);
+    const host = url.host, link = `${url.origin}/login?dat-lai=${tok}`;
+    const cf = req.cf || {}, where = [cf.city, cf.country].filter(Boolean).join(', ');
+    const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;color:#0f172a;max-width:560px;line-height:1.6">
+      <p style="margin:0 0 12px">Xin chào <b>${escH(u.name)}</b>,</p>
+      <p style="margin:0 0 12px">Hệ thống vừa nhận yêu cầu đặt lại mật khẩu cho tài khoản <b>${escH(u.email)}</b> tại <b>${escH(host)}</b>.</p>
+      <p style="margin:18px 0"><a href="${escH(link)}" style="background:#B91C1C;color:#fff;text-decoration:none;padding:12px 22px;border-radius:10px;font-weight:bold;display:inline-block">Đặt lại mật khẩu</a></p>
+      <p style="margin:0 0 12px;font-size:13px;color:#475569">Đường dẫn có hiệu lực trong <b>30 phút</b> và chỉ dùng được một lần. Nếu nút không bấm được, sao chép đường dẫn sau vào trình duyệt:<br><span style="word-break:break-all">${escH(link)}</span></p>
+      <p style="margin:0;font-size:13px;color:#b91c1c">Nếu bạn không yêu cầu, hãy bỏ qua email này – mật khẩu hiện tại vẫn giữ nguyên.${ip ? ` (Yêu cầu từ IP ${escH(ip)}${where ? ', ' + escH(where) : ''})` : ''}</p>
+      <p style="margin:16px 0 0;color:#64748b">${escH(cfg.company_name)}</p></div>`;
+    const text = `Xin chào ${u.name},\nHệ thống vừa nhận yêu cầu đặt lại mật khẩu cho tài khoản ${u.email} tại ${host}.\nĐặt lại mật khẩu (hiệu lực 30 phút, dùng 1 lần): ${link}\nNếu bạn không yêu cầu, hãy bỏ qua email này.`;
+    const job = sendMail(env, cfg, { to: [to], subject: `Đặt lại mật khẩu – ${cfg.company_short || cfg.company_name}`, html, text }).catch((e) => console.error('forgot mail', e));
+    if (ctx) ctx.waitUntil(job); else await job;     // gửi nền: thời gian phản hồi như nhau dù có tài khoản hay không
+    return generic;
+  }
+  if ((p === '/api/reset/check' || p === '/api/reset') && method === 'POST') {
+    const tok = String(body.token || '');
+    if (!/^[A-Za-z0-9_-]{30,64}$/.test(tok)) return bad('Đường dẫn đặt lại mật khẩu không hợp lệ.', 400);
+    const th = await sha256hex(tok), t = now();
+    const row = await env.DB.prepare('SELECT r.user_id, r.expires_at, r.used_at, u.email, u.name, u.active FROM pw_resets r JOIN users u ON u.id=r.user_id WHERE r.token_hash=?1').bind(th).first();
+    if (!row || row.used_at || row.expires_at < t || !row.active) return bad('Đường dẫn đã hết hạn hoặc đã được dùng. Vui lòng yêu cầu đặt lại mật khẩu lần nữa.', 410);
+    if (p === '/api/reset/check') return json({ ok: true, email: row.email, name: row.name });
+    const pw = String(body.password || '');
+    if (pw.length < 8) return bad('Mật khẩu mới cần tối thiểu 8 ký tự.');
+    if (pw.length > 200) return bad('Mật khẩu quá dài.');
+    const r = await env.DB.prepare('UPDATE pw_resets SET used_at=?1 WHERE token_hash=?2 AND used_at IS NULL').bind(t, th).run();
+    if (!r.meta.changes) return bad('Đường dẫn đã được dùng. Vui lòng yêu cầu đặt lại mật khẩu lần nữa.', 410);
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET pw_hash=?1, must_change=0, failed=0, locked_until=0 WHERE id=?2').bind(await hashPassword(pw), row.user_id),
+      env.DB.prepare('UPDATE pw_resets SET used_at=?1 WHERE user_id=?2 AND used_at IS NULL').bind(t, row.user_id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id=?1').bind(row.user_id)          // đăng xuất mọi thiết bị
+    ]);
+    return json({ ok: true, email: row.email });
   }
 
   if (!me) return bad('Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.', 401);
@@ -1913,7 +1983,7 @@ export default {
 
       const isLogin = url.pathname === '/login' || url.pathname === '/login.html';
       if (isLogin) {
-        if (me) return Response.redirect(new URL('/', url), 302);
+        if (me && !url.searchParams.has('dat-lai')) return Response.redirect(new URL('/', url), 302);   // link đặt lại mật khẩu vẫn mở được khi đang đăng nhập
         return withHeaders(await env.ASSETS.fetch(new Request(new URL('/login', url), req)), { 'cache-control': 'no-store' });
       }
       if (!me) {

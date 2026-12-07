@@ -25,6 +25,13 @@
   .submit:hover{background:#991B1B}.submit:disabled{opacity:.6;cursor:wait}
   .err{display:none;margin-top:14px;padding:10px 12px;border-radius:10px;background:#FEF2F2;color:#991B1B;font-size:13px}
   .foot{font-size:11.5px;color:#94a3b8;text-align:center;margin-top:16px;line-height:1.6}
+  .row{display:flex;justify-content:flex-end;margin-top:8px}
+  .link{border:0;background:none;padding:0;color:#B91C1C;font-weight:700;font-size:12.5px;cursor:pointer;font-family:inherit;text-decoration:none}
+  .link:hover{text-decoration:underline}
+  .ok{display:none;margin-top:14px;padding:10px 12px;border-radius:10px;background:#ECFDF5;color:#065F46;font-size:13px;line-height:1.5}
+  .back{display:block;text-align:center;margin-top:16px}
+  .hint{font-size:12px;color:#64748b;margin:6px 0 0}
+  [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -43,16 +50,86 @@
       <input id="p" name="password" type="password" autocomplete="current-password" required>
       <button type="button" id="toggle" aria-label="Hiện mật khẩu">Hiện</button>
     </div>
+    <div class="row"><button type="button" class="link" id="toForgot">Quên mật khẩu?</button></div>
     <button class="submit" id="btn" type="submit">Đăng nhập</button>
     <div class="err" id="err" role="alert"></div>
-    <p class="foot">Quên mật khẩu hoặc chưa có tài khoản: liên hệ Phòng Hành chính - Nhân sự.<br>Không chia sẻ tài khoản cho người khác.</p>
+    <div class="ok" id="ok" role="status"></div>
+    <p class="foot">Chưa có tài khoản: liên hệ Phòng Hành chính - Nhân sự.<br>Không chia sẻ tài khoản cho người khác.</p>
+  </form>
+  <form id="ff" hidden autocomplete="on">
+    <h1>Quên mật khẩu</h1>
+    <p class="sub">Nhập email đăng nhập. Hệ thống sẽ gửi đường dẫn đặt lại mật khẩu tới hộp thư của bạn.</p>
+    <label for="fu">Email đăng nhập</label>
+    <input id="fu" name="username" type="text" inputmode="email" autocomplete="username" required placeholder="ten@redsun.vn">
+    <button class="submit" id="fbtn" type="submit">Gửi đường dẫn đặt lại</button>
+    <div class="err" id="ferr" role="alert"></div>
+    <div class="ok" id="fok" role="status"></div>
+    <button type="button" class="link back" id="fback">← Quay lại đăng nhập</button>
+  </form>
+  <form id="rf" hidden autocomplete="off">
+    <h1>Đặt mật khẩu mới</h1>
+    <p class="sub" id="rsub">Đang kiểm tra đường dẫn...</p>
+    <input type="text" id="ru" name="username" autocomplete="username" hidden>
+    <div id="rfields" hidden>
+      <label for="rp">Mật khẩu mới</label>
+      <div class="pw">
+        <input id="rp" type="password" autocomplete="new-password" minlength="8" required>
+        <button type="button" id="rtoggle" aria-label="Hiện mật khẩu">Hiện</button>
+      </div>
+      <p class="hint">Tối thiểu 8 ký tự. Nên dùng cả chữ hoa, chữ thường và số.</p>
+      <label for="rp2">Nhập lại mật khẩu mới</label>
+      <input id="rp2" type="password" autocomplete="new-password" minlength="8" required>
+      <button class="submit" id="rbtn" type="submit">Lưu mật khẩu mới</button>
+    </div>
+    <div class="err" id="rerr" role="alert"></div>
+    <button type="button" class="link back" id="rback">← Quay lại đăng nhập</button>
   </form>
 </div>
 <script>
 (function(){
   var $ = function(id){ return document.getElementById(id); };
   if (/[?&]het-han=1/.test(location.search)) { var e0=$('err'); e0.textContent='Phiên đăng nhập đã hết hạn (do không thao tác hoặc quá thời hạn). Vui lòng đăng nhập lại.'; e0.style.display='block'; e0.style.background='#FFFBEB'; e0.style.color='#92400E'; history.replaceState(null,'','/login'); }
-  $('toggle').onclick = function(){ var p=$('p'); var s=p.type==='password'; p.type=s?'text':'password'; this.textContent=s?'Ẩn':'Hiện'; };
+  function toggle(btn, input){ btn.onclick = function(){ var p=$(input); var s=p.type==='password'; p.type=s?'text':'password'; this.textContent=s?'Ẩn':'Hiện'; }; }
+  toggle($('toggle'),'p'); toggle($('rtoggle'),'rp');
+  function show(id){ ['f','ff','rf'].forEach(function(x){ $(x).hidden = x!==id; }); }
+  function msg(el, text){ el.textContent=text; el.style.display=text?'block':'none'; }
+  async function post(path, body){
+    var r = await fetch(path,{method:'POST',headers:{'content-type':'application/json'},credentials:'same-origin',body:JSON.stringify(body)});
+    var d = await r.json().catch(function(){return {};});
+    if(!r.ok) throw new Error(d.error||'Có lỗi xảy ra, vui lòng thử lại.');
+    return d;
+  }
+  // Quên mật khẩu
+  $('toForgot').onclick = function(){ $('fu').value=$('u').value; msg($('ferr'),''); msg($('fok'),''); show('ff'); $('fu').focus(); };
+  $('fback').onclick = $('rback').onclick = function(){ history.replaceState(null,'','/login'); show('f'); $('u').focus(); };
+  $('ff').addEventListener('submit', async function(ev){
+    ev.preventDefault();
+    var btn=$('fbtn'); msg($('ferr'),''); msg($('fok'),''); btn.disabled=true; btn.textContent='Đang gửi...';
+    try{ var d = await post('/api/forgot',{email:$('fu').value}); msg($('fok'), d.message); btn.textContent='Đã gửi'; setTimeout(function(){ btn.disabled=false; btn.textContent='Gửi lại'; }, 30000); }
+    catch(e){ msg($('ferr'), e.message); btn.disabled=false; btn.textContent='Gửi đường dẫn đặt lại'; }
+  });
+  // Đặt mật khẩu mới từ đường dẫn trong email
+  var tok = (location.search.match(/[?&]dat-lai=([A-Za-z0-9_-]+)/)||[])[1];
+  if (tok) {
+    show('rf');
+    post('/api/reset/check',{token:tok}).then(function(d){
+      $('rsub').textContent = 'Tài khoản: ' + d.email + '. Đặt mật khẩu mới để đăng nhập.';
+      $('ru').value = d.email; $('rfields').hidden=false; $('rp').focus();
+    }).catch(function(e){ $('rsub').textContent=''; msg($('rerr'), e.message); });
+  }
+  $('rf').addEventListener('submit', async function(ev){
+    ev.preventDefault();
+    var btn=$('rbtn'); msg($('rerr'),'');
+    if ($('rp').value.length < 8) return msg($('rerr'),'Mật khẩu mới cần tối thiểu 8 ký tự.');
+    if ($('rp').value !== $('rp2').value) return msg($('rerr'),'Hai lần nhập mật khẩu chưa khớp.');
+    btn.disabled=true; btn.textContent='Đang lưu...';
+    try{
+      var d = await post('/api/reset',{token:tok,password:$('rp').value});
+      history.replaceState(null,'','/login'); show('f');
+      $('u').value = d.email || $('ru').value; $('p').value=''; $('p').focus();
+      msg($('ok'),'Đã đặt mật khẩu mới. Mời bạn đăng nhập bằng mật khẩu vừa tạo.');
+    }catch(e){ msg($('rerr'), e.message); btn.disabled=false; btn.textContent='Lưu mật khẩu mới'; }
+  });
   $('f').addEventListener('submit', async function(ev){
     ev.preventDefault();
     var btn=$('btn'), err=$('err'); err.style.display='none'; btn.disabled=true; btn.textContent='Đang kiểm tra...';
