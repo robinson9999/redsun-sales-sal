@@ -114,6 +114,30 @@
     var who = kh && kh.textContent.trim() !== def ? slug(kh.textContent) : '';
     return base + (who ? '-' + who : '') + '.pdf';
   }
+  /* Trang chụp sẵn (data-render="render/<id>.jpg?v=…", tạo bằng tools/render_slides.py): ghép thẳng ảnh vào PDF.
+     Chỉ trang có thông tin khách (bìa, trang cuối…) mới vẽ lại trên trình duyệt – nhanh và luôn đủ hình ảnh. */
+  function fetchBytes(u) {
+    return fetch(u, { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error(r.status);
+      return r.arrayBuffer();
+    }).then(function (b) { return new Uint8Array(b); });
+  }
+  var dataUrls = {};
+  function toDataUrl(u) {                          // ảnh trong trang vẽ lại: nhúng sẵn dạng data URL để không bị mất khi chụp
+    if (!dataUrls[u]) dataUrls[u] = fetch(u, { credentials: 'same-origin' }).then(function (r) { return r.blob(); }).then(function (b) {
+      return new Promise(function (ok, fail) { var f = new FileReader(); f.onload = function () { ok(f.result); }; f.onerror = fail; f.readAsDataURL(b); });
+    });
+    return dataUrls[u];
+  }
+  async function inlineImages(c) {
+    await Promise.all([].map.call(c.querySelectorAll('img'), async function (im) {
+      var src = im.getAttribute('src');
+      if (!src) return;
+      if (!/^data:/.test(src)) { try { im.src = await toDataUrl(im.src); } catch (e) { /* để nguyên */ } }
+      try { await im.decode(); } catch (e) { /* ảnh lỗi: bỏ qua */ }
+    }));
+  }
+  var SAFARI = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
   async function exportPdf(onProgress) {
     await loadLibs();
     if (document.fonts && document.fonts.ready) await document.fonts.ready;
@@ -123,17 +147,24 @@
     hold.innerHTML = '';
     var pdf = new JsPDF({ orientation: 'landscape', unit: 'px', format: [1920, 1080], hotfixes: ['px_scaling'], compress: true });
     var fontCSS = null;
+    // tải song song mọi ảnh chụp sẵn ngay từ đầu
+    var pre = slides.map(function (s) { var u = s.getAttribute('data-render'); return u ? fetchBytes(u).catch(function () { return null; }) : null; });
     try {
       for (var k = 0; k < slides.length; k++) {
         if (onProgress) onProgress(k, slides.length);
+        if (k) pdf.addPage([1920, 1080], 'landscape');
+        var bytes = pre[k] && await pre[k];
+        if (bytes) { pdf.addImage(bytes, 'JPEG', 0, 0, 1920, 1080, 'p' + k, 'FAST'); continue; }
         var c = slides[k].cloneNode(true);
         [].forEach.call(c.querySelectorAll('aside'), function (a) { a.remove(); });
         [].forEach.call(c.querySelectorAll('[contenteditable]'), function (a) { a.removeAttribute('contenteditable'); });
         c.classList.add('active', 'rs-cap'); c.removeAttribute('id');
         hold.innerHTML = ''; hold.appendChild(c);
+        await inlineImages(c);
         if (fontCSS === null) fontCSS = await hti.getFontEmbedCSS(c);
-        var url = await hti.toJpeg(c, { width: 1920, height: 1080, pixelRatio: 1, quality: 0.86, fontEmbedCSS: fontCSS, cacheBust: false });
-        if (k) pdf.addPage([1920, 1080], 'landscape');
+        var opt = { width: 1920, height: 1080, pixelRatio: 1, quality: 0.86, fontEmbedCSS: fontCSS, cacheBust: false };
+        if (SAFARI) await hti.toJpeg(c, opt);          // Safari: lần chụp đầu thường thiếu ảnh, chụp lại lần hai
+        var url = await hti.toJpeg(c, opt);
         pdf.addImage(url, 'JPEG', 0, 0, 1920, 1080, undefined, 'FAST');
       }
     } finally { hold.innerHTML = ''; }

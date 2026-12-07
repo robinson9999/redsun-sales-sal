@@ -7,6 +7,7 @@ html,body{height:100%;background:#0b1c26;overflow:hidden;font-family:'Be Vietnam
 @media screen{.slide:not(.active){display:none!important}.slide.active{animation:rsfade .35s ease}}
 @keyframes rsfade{from{opacity:0}to{opacity:1}}
 .slide.rs-cap{animation:none!important;opacity:1!important}
+.slide.rs-cap *{animation:none!important;transition:none!important}
 .slide ul{padding-left:28px}
 .slide table{border-collapse:collapse;width:100%}
 .slide aside{display:none}

@@ -914,7 +914,7 @@ async function servePublicProposal(req, env, url, me, ctx) {
     return withHeaders(new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } }), noStore);
   }
   if (rest && rest !== 'index.html') {
-    if (!rest.startsWith('assets/') || rest.includes('..')) return notFound();
+    if (!/^(assets|render)\//.test(rest) || rest.includes('..')) return notFound();   // ảnh minh hoạ, ảnh trang chụp sẵn (xuất PDF)
     return withHeaders(await env.ASSETS.fetch(new Request(new URL(`/proposal/${p.id}/${rest}`, url), req)), { 'cache-control': 'private, max-age=3600' });
   }
   const res = await env.ASSETS.fetch(new Request(new URL(`/proposal/${p.id}/client`, url), { method: 'GET' }));
